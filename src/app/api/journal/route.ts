@@ -1,138 +1,74 @@
-import { NextResponse } from 'next/server';
-import JournalEntry from '@/models/JournalEntry';
-import connectDB from '@/lib/db';
-import { CreateJournalEntrySchema, JournalQuerySchema } from '@/lib/validations/journal';
+import mongoose from "mongoose";
+import { connectDB } from "@/lib/db/connect";
+import { Topic } from "@/lib/db/models/Topic";
+import { JournalEntry } from "@/lib/db/models/JournalEntry";
+import { getOrCreateSettings } from "@/lib/db/models/Settings";
+import { computeStreak, isoDay } from "@/lib/utils/date";
+import { ok, fail } from "@/lib/api";
+export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Search + filter across every journal entry. ?q= ?tag= ?favorite=true ?bookmarked=true ?mood= */
+export async function GET(req: Request) {
   try {
     await connectDB();
-    
-    const { searchParams } = new URL(request.url);
-    
-    // Parse and validate query parameters
-    const queryValidation = JournalQuerySchema.safeParse({
-      category: searchParams.get('category') || undefined,
-      mood: searchParams.get('mood') || undefined,
-      favorites: searchParams.get('favorites') || undefined,
-      tags: searchParams.get('tags') || undefined,
-      sortBy: searchParams.get('sortBy') || 'newest',
-      search: searchParams.get('search') || undefined,
-    });
-
-    if (!queryValidation.success) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid query parameters', details: queryValidation.error },
-        { status: 400 }
-      );
+    const sp = new URL(req.url).searchParams;
+    const filter: Record<string, unknown> = {};
+    const q = sp.get("q")?.trim();
+    if (q) {
+      const re = new RegExp(esc(q), "i");
+      filter.$or = [{ topicTitle: re }, { topicCategory: re }, { reflectionText: re }, { creativeConnectionText: re }, { tags: re }];
     }
-
-    const { category, mood, favorites, tags, sortBy, search } = queryValidation.data;
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '10');
-    
-    // Build query
-    const query: any = {};
-    
-    if (category) {
-      query['topic.category'] = category;
-    }
-    
-    if (mood) {
-      query.mood = mood;
-    }
-    
-    if (favorites === 'true') {
-      query.isFavorite = true;
-    }
-    
-    if (tags) {
-      const tagArray = tags.split(',').map(t => t.trim());
-      query.tags = { $in: tagArray };
-    }
-    
-    if (search) {
-      query.$or = [
-        { 'topic.title': { $regex: search, $options: 'i' } },
-        { 'topic.subtitle': { $regex: search, $options: 'i' } },
-        { reflection: { $regex: search, $options: 'i' } },
-        { tags: { $regex: search, $options: 'i' } },
-        { 'topic.wikipedia.pageTitle': { $regex: search, $options: 'i' } },
-      ];
-    }
-    
-    // Build sort
-    let sort: any = {};
-    switch (sortBy) {
-      case 'newest':
-        sort = { date: -1 };
-        break;
-      case 'oldest':
-        sort = { date: 1 };
-        break;
-      case 'mostTime':
-        sort = { timeSpentLearning: -1 };
-        break;
-      case 'alphabetical':
-        sort = { 'topic.title': 1 };
-        break;
-      default:
-        sort = { date: -1 };
-    }
-    
-    const entries = await JournalEntry.find(query)
-      .sort(sort)
-      .skip((page - 1) * limit)
-      .limit(limit);
-    
-    const total = await JournalEntry.countDocuments(query);
-    
-    return NextResponse.json({
-      success: true,
-      entries,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
-    });
-  } catch (error) {
-    console.error('Error fetching journal entries:', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to fetch journal entries' },
-      { status: 500 }
-    );
+    if (sp.get("topicId") && mongoose.isValidObjectId(sp.get("topicId"))) filter.topicId = sp.get("topicId");
+    const tag = sp.get("tag");
+    if (tag) filter.tags = tag.toLowerCase();
+    if (sp.get("favorite") === "true") filter.isFavorite = true;
+    if (sp.get("bookmarked") === "true") filter.isBookmarked = true;
+    if (sp.get("mood")) filter.mood = sp.get("mood");
+    const entries = await JournalEntry.find(filter).sort({ date: -1 }).limit(200).lean();
+    return ok(entries);
+  } catch (err) {
+    return fail(err);
   }
 }
 
-export async function POST(request: Request) {
+/** Creates OR updates the entry for a topic (one entry per topic). Saving counts toward the streak. */
+export async function POST(req: Request) {
   try {
     await connectDB();
-    
-    const body = await request.json();
-    
-    // Validate request body
-    const validation = CreateJournalEntrySchema.safeParse(body);
-    
-    if (!validation.success) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid journal entry data', details: validation.error },
-        { status: 400 }
-      );
+    const body = await req.json();
+    if (!mongoose.isValidObjectId(body.topicId)) return fail("topicId is required", 400);
+    const topic = await Topic.findById(body.topicId).lean<{ _id: unknown; title: string; category: string; readingTimeMinutes: number }>();
+    if (!topic) return fail("Topic not found", 404);
+
+    const tags = Array.isArray(body.tags)
+      ? [...new Set(body.tags.map((t: string) => String(t).trim().toLowerCase()).filter(Boolean))]
+      : undefined;
+
+    const update: Record<string, unknown> = { topicTitle: topic.title, topicCategory: topic.category, readingTimeMinutes: topic.readingTimeMinutes };
+    for (const k of ["creativeConnectionText", "reflectionText", "voiceTranscriptRaw", "mood", "isFavorite", "isBookmarked"]) {
+      if (body[k] !== undefined) update[k] = body[k];
     }
-    
-    const entry = new JournalEntry(validation.data);
-    await entry.save();
-    
-    return NextResponse.json({
-      success: true,
-      entry,
-    }, { status: 201 });
-  } catch (error) {
-    console.error('Error creating journal entry:', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to create journal entry' },
-      { status: 500 }
-    );
+    if (tags) update.tags = tags;
+
+    const entry = await JournalEntry.findOneAndUpdate(
+      { topicId: topic._id },
+      { $set: update, $setOnInsert: { date: new Date() } },
+      { upsert: true, new: true }
+    ).lean();
+
+    const settings = await getOrCreateSettings();
+    const today = isoDay();
+    if (settings.streak.lastCompletedDate !== today) {
+      const current = computeStreak(settings.streak.lastCompletedDate, settings.streak.current);
+      settings.streak.current = current;
+      settings.streak.longest = Math.max(settings.streak.longest, current);
+      settings.streak.lastCompletedDate = today;
+      await settings.save();
+    }
+    return ok(entry, 201);
+  } catch (err) {
+    return fail(err);
   }
 }

@@ -1,129 +1,91 @@
-'use client';
+"use client";
+import { useEffect, useState } from "react";
+import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { useState, useEffect } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { ChevronLeft, ChevronRight, Calendar as CalendarIcon } from 'lucide-react';
-import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameMonth, isSameDay } from 'date-fns';
-
-interface CalendarEntry {
-  date: Date;
-  topic: string;
-  category: string;
+interface Summary {
+  streak: { current: number; longest: number };
+  topicsCompleted: number; reflectionsWritten: number; hoursLearned: number;
+  categoriesExplored: number; totalCategories: number;
+  mostExploredCategory: { category: string; count: number } | null;
+  leastExploredCategory: { category: string; count: number } | null;
+  categoryBreakdown: { category: string; count: number }[];
+  monthlyCuriosityScore: { month: string; score: number }[];
 }
 
-export default function AnalyticsPage() {
-  const [currentDate, setCurrentDate] = useState(new Date());
-  const [calendarEntries, setCalendarEntries] = useState<CalendarEntry[]>([]);
+function Heatmap({ cells }: { cells: { date: string; count: number }[] }) {
+  const map = new Map(cells.map((c) => [c.date, c.count]));
+  const days: { date: string; count: number }[] = [];
+  const end = new Date();
+  for (let i = igWeeks() * 7 - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() - i));
+    const k = d.toISOString().slice(0, 10);
+    days.push({ date: k, count: map.get(k) || 0 });
+  }
+  const shade = (n: number) => (n === 0 ? "bg-beige/50 dark:bg-ink-700" : n === 1 ? "bg-forest/40" : n === 2 ? "bg-forest/70" : "bg-forest");
+  return (
+    <div className="overflow-x-auto">
+      <div className="grid grid-flow-col grid-rows-7 gap-1" style={{ width: "max-content" }}>
+        {days.map((d) => <div key={d.date} title={`${d.date}: ${d.count}`} className={`h-3.5 w-3.5 rounded-sm ${shade(d.count)}`} />)}
+      </div>
+    </div>
+  );
+}
+function igWeeks() { return 20; }
 
-  // Load journal entries from localStorage
+export default function AnalyticsPage() {
+  const [s, setS] = useState<Summary | null>(null);
+  const [heat, setHeat] = useState<{ date: string; count: number }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
   useEffect(() => {
-    const savedEntries = localStorage.getItem('journalEntries');
-    if (savedEntries) {
-      const entries = JSON.parse(savedEntries);
-      const calendarData: CalendarEntry[] = entries.map((entry: any) => ({
-        date: new Date(entry.date),
-        topic: entry.topic.title,
-        category: entry.topic.category,
-      }));
-      setCalendarEntries(calendarData);
-    }
+    Promise.all([fetch("/api/analytics/summary"), fetch("/api/analytics/heatmap")])
+      .then(async ([a, b]) => { const da = await a.json(); if (!a.ok) throw new Error(da.error); setS(da); if (b.ok) setHeat(await b.json()); })
+      .catch((e) => setError(e.message));
   }, []);
 
-  const monthStart = startOfMonth(currentDate);
-  const monthEnd = endOfMonth(currentDate);
-  const daysInMonth = eachDayOfInterval({ start: monthStart, end: monthEnd });
+  if (error) return <p role="alert" className="text-red-700">{error}</p>;
+  if (!s) return <p className="text-warm-gray">Loading…</p>;
 
-  const getEntryForDay = (date: Date) => {
-    return calendarEntries.find(entry => isSameDay(entry.date, date));
-  };
-
-  const previousMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1));
-  };
-
-  const nextMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1));
-  };
-
-  const goToToday = () => {
-    setCurrentDate(new Date());
-  };
-
+  const stats: [string, string | number][] = [
+    ["Current streak", `${s.streak.current} d`], ["Longest streak", `${s.streak.longest} d`],
+    ["Topics", s.topicsCompleted], ["Hours learned", s.hoursLearned],
+    ["Categories", `${s.categoriesExplored}/${s.totalCategories}`], ["Reflections", s.reflectionsWritten],
+  ];
+  const tick = { fontSize: 11, fill: "#8A8378" };
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-stone-900 mb-2">Learning Calendar</h1>
-        <p className="text-stone-600">Your daily learning journey at a glance.</p>
+    <div className="space-y-8">
+      <div><p className="eyebrow">Analytics</p><h1 className="mt-2 text-4xl sm:text-5xl">Your curiosity, mapped</h1></div>
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+        {stats.map(([l, v]) => (
+          <div key={l} className="card !p-5"><p className="eyebrow">{l}</p><p className="mt-2 font-serif text-3xl text-ink-800 dark:text-cream">{v}</p></div>
+        ))}
       </div>
-
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle className="flex items-center gap-2">
-              <CalendarIcon className="h-5 w-5 text-teal-500" />
-              {format(currentDate, 'MMMM yyyy')}
-            </CardTitle>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={previousMonth}>
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <Button variant="outline" size="sm" onClick={goToToday}>
-                Today
-              </Button>
-              <Button variant="outline" size="sm" onClick={nextMonth}>
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-7 gap-2 mb-4">
-            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-              <div key={day} className="text-center text-sm font-medium text-muted-foreground">
-                {day}
-              </div>
-            ))}
-          </div>
-          
-          <div className="grid grid-cols-7 gap-2">
-            {daysInMonth.map((date) => {
-              const entry = getEntryForDay(date);
-              const isToday = isSameDay(date, new Date());
-              
-              return (
-                <div
-                  key={date.toISOString()}
-                  className={`
-                    aspect-square rounded-lg p-2 text-xs transition-all
-                    ${isToday ? 'ring-2 ring-teal-500' : ''}
-                    ${entry 
-                      ? 'bg-teal-50 border-2 border-teal-200 hover:border-teal-400 cursor-pointer' 
-                      : 'bg-stone-50 border border-stone-200'
-                    }
-                  `}
-                  title={entry ? `${entry.topic} (${entry.category})` : 'No learning this day'}
-                >
-                  <div className="font-medium text-stone-700 mb-1">
-                    {format(date, 'd')}
-                  </div>
-                  {entry && (
-                    <div className="truncate text-stone-600">
-                      {entry.topic}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {calendarEntries.length === 0 && (
-            <div className="text-center py-8 text-muted-foreground">
-              <p>No learning entries yet. Start your journey by completing your first journal entry!</p>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="card !p-5"><p className="eyebrow">Most explored</p><p className="mt-2 font-serif text-xl">{s.mostExploredCategory ? `${s.mostExploredCategory.category} (${s.mostExploredCategory.count})` : "—"}</p></div>
+        <div className="card !p-5"><p className="eyebrow">Least explored</p><p className="mt-2 font-serif text-xl">{s.leastExploredCategory ? `${s.leastExploredCategory.category} (${s.leastExploredCategory.count})` : "—"}</p></div>
+      </div>
+      <div className="card"><p className="eyebrow mb-4">Learning heatmap · last 20 weeks</p><Heatmap cells={heat} /></div>
+      <div className="card">
+        <p className="eyebrow mb-4">Categories explored</p>
+        {s.categoryBreakdown.length === 0 ? <p className="text-sm text-warm-gray">No data yet.</p> : (
+          <div className="h-72"><ResponsiveContainer><BarChart data={s.categoryBreakdown.slice(0, 12)} margin={{ left: -20 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#E8DCC8" vertical={false} />
+            <XAxis dataKey="category" tick={tick} interval={0} angle={-30} textAnchor="end" height={70} />
+            <YAxis allowDecimals={false} tick={tick} />
+            <Tooltip /><Bar dataKey="count" fill="#3F5B4C" radius={[6, 6, 0, 0]} />
+          </BarChart></ResponsiveContainer></div>
+        )}
+      </div>
+      <div className="card">
+        <p className="eyebrow mb-4">Monthly curiosity score</p>
+        {s.monthlyCuriosityScore.length === 0 ? <p className="text-sm text-warm-gray">No data yet.</p> : (
+          <div className="h-60"><ResponsiveContainer><LineChart data={s.monthlyCuriosityScore} margin={{ left: -20 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#E8DCC8" vertical={false} />
+            <XAxis dataKey="month" tick={tick} /><YAxis domain={[0, 100]} tick={tick} /><Tooltip />
+            <Line type="monotone" dataKey="score" stroke="#3B6EA5" strokeWidth={2} dot={{ r: 3 }} />
+          </LineChart></ResponsiveContainer></div>
+        )}
+      </div>
     </div>
   );
 }

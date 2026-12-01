@@ -1,107 +1,46 @@
-import { NextResponse } from 'next/server';
-import JournalEntry from '@/models/JournalEntry';
-import connectDB from '@/lib/db';
-import { UpdateJournalEntrySchema } from '@/lib/validations/journal';
+import mongoose from "mongoose";
+import { connectDB } from "@/lib/db/connect";
+import { JournalEntry } from "@/lib/db/models/JournalEntry";
+import { ok, fail } from "@/lib/api";
+export const dynamic = "force-dynamic";
 
-export async function GET(
-  request: Request,
-  { params }: { params: { id: string } }
-) {
+const EDITABLE = ["creativeConnectionText", "reflectionText", "mood", "isFavorite", "isBookmarked", "tags"];
+
+export async function GET(_req: Request, { params }: { params: { id: string } }) {
   try {
+    if (!mongoose.isValidObjectId(params.id)) return fail("Invalid id", 400);
     await connectDB();
-    
-    const entry = await JournalEntry.findById(params.id);
-    
-    if (!entry) {
-      return NextResponse.json(
-        { success: false, error: 'Journal entry not found' },
-        { status: 404 }
-      );
-    }
-    
-    return NextResponse.json({
-      success: true,
-      entry,
-    });
-  } catch (error) {
-    console.error('Error fetching journal entry:', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to fetch journal entry' },
-      { status: 500 }
-    );
+    const e = await JournalEntry.findById(params.id).lean();
+    return e ? ok(e) : fail("Entry not found", 404);
+  } catch (err) {
+    return fail(err);
   }
 }
 
-export async function PUT(
-  request: Request,
-  { params }: { params: { id: string } }
-) {
+export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   try {
+    if (!mongoose.isValidObjectId(params.id)) return fail("Invalid id", 400);
     await connectDB();
-    
-    const body = await request.json();
-    
-    // Validate request body
-    const validation = UpdateJournalEntrySchema.safeParse(body);
-    
-    if (!validation.success) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid journal entry data', details: validation.error },
-        { status: 400 }
-      );
+    const body = await req.json();
+    const update: Record<string, unknown> = {};
+    for (const k of EDITABLE) if (body[k] !== undefined) update[k] = body[k];
+    if (Array.isArray(update.tags)) {
+      update.tags = [...new Set((update.tags as string[]).map((t) => String(t).trim().toLowerCase()).filter(Boolean))];
     }
-    
-    const entry = await JournalEntry.findByIdAndUpdate(
-      params.id,
-      { $set: validation.data },
-      { new: true, runValidators: true }
-    );
-    
-    if (!entry) {
-      return NextResponse.json(
-        { success: false, error: 'Journal entry not found' },
-        { status: 404 }
-      );
-    }
-    
-    return NextResponse.json({
-      success: true,
-      entry,
-    });
-  } catch (error) {
-    console.error('Error updating journal entry:', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to update journal entry' },
-      { status: 500 }
-    );
+    const e = await JournalEntry.findByIdAndUpdate(params.id, { $set: update }, { new: true }).lean();
+    return e ? ok(e) : fail("Entry not found", 404);
+  } catch (err) {
+    return fail(err);
   }
 }
 
-export async function DELETE(
-  request: Request,
-  { params }: { params: { id: string } }
-) {
+export async function DELETE(_req: Request, { params }: { params: { id: string } }) {
   try {
+    if (!mongoose.isValidObjectId(params.id)) return fail("Invalid id", 400);
     await connectDB();
-    
-    const entry = await JournalEntry.findByIdAndDelete(params.id);
-    
-    if (!entry) {
-      return NextResponse.json(
-        { success: false, error: 'Journal entry not found' },
-        { status: 404 }
-      );
-    }
-    
-    return NextResponse.json({
-      success: true,
-      message: 'Journal entry deleted successfully',
-    });
-  } catch (error) {
-    console.error('Error deleting journal entry:', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to delete journal entry' },
-      { status: 500 }
-    );
+    const e = await JournalEntry.findByIdAndDelete(params.id).lean();
+    return e ? ok({ deleted: true }) : fail("Entry not found", 404);
+  } catch (err) {
+    return fail(err);
   }
 }
